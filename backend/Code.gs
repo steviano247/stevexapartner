@@ -60,6 +60,23 @@ function setupOwner() {
   Logger.log('Owner created: ' + email);
 }
 
+/** Run once from the editor after adding "forgot password", and press Allow, so the script may send email. */
+function authoriseEmail() { Logger.log('Email is allowed. Messages left today: ' + MailApp.getRemainingDailyQuota()); }
+
+/** Emergency reset for the OWNER, if the email cannot be used. Add OWNER_PASSWORD in Script properties, then run this
+ *  from the editor. The property is deleted afterwards. */
+function resetOwnerPassword() {
+  const p = PropertiesService.getScriptProperties(), pw = p.getProperty('OWNER_PASSWORD');
+  if (!pw) throw new Error('Add OWNER_PASSWORD in Script properties first.');
+  const weak = pwProblem_(pw); if (weak) throw new Error(weak);
+  const u = findUser_('Role', 'owner');
+  if (!u) throw new Error('No owner account found.');
+  u.PwHash = hashPw_(pw); u.MustChange = 'FALSE'; put_('Users', u);
+  p.deleteProperty('OWNER_PASSWORD');
+  const cache = CacheService.getScriptCache(); cache.remove('lock:' + u.Email); cache.remove('fail:' + u.Email);
+  Logger.log('Password reset for ' + u.Email);
+}
+
 /** Run ONCE after pasting this newer version into an existing deployment: adds the new 'Pilot' column. Safe to run again. */
 function upgrade() {
   const sh = db_().getSheetByName('Schools'), h = HEAD.Schools;
@@ -88,6 +105,8 @@ function doPost(e) {
 /** Who may call what. This table IS the access control. */
 const ACTIONS = {
   login: { public: true },
+  forgot_start: { public: true },
+  forgot_reset: { public: true },
   change_password: { roles: ['owner', 'partner', 'bd'], allowMustChange: true },
   me: { roles: ['owner', 'partner', 'bd'], allowMustChange: true },
   // owner only
@@ -106,7 +125,11 @@ const ACTIONS = {
 function handle_(d) {
   const spec = ACTIONS[d.action];
   if (!spec) fail_('Unknown action.');
-  if (spec.public) return login_(d);
+  if (spec.public) {
+    if (d.action === 'login') return login_(d);
+    const lk = LockService.getScriptLock(); lk.waitLock(30000);
+    try { return d.action === 'forgot_start' ? forgotStart_(d) : forgotReset_(d); } finally { lk.releaseLock(); }
+  }
   const user = userFromToken_(d.token);
   if (!user) return { ok: false, expired: true, error: 'Please sign in again.' };
   if (spec.roles.indexOf(user.Role) < 0) fail_('You do not have access to this.');
@@ -134,6 +157,50 @@ function login_(d) {
   cache.remove(failKey);
   audit_(u, 'login', '');
   return { ok: true, token: signToken_(u.Id), user: publicUser_(u) };
+}
+
+/* ───────────────────────── forgot password ───────────────────────── */
+
+const CODE_MINUTES = 15, CODE_TRIES = 5, CODES_PER_HOUR = 5;
+
+/** Emails a 6-digit code. The answer is the same whether or not the email has an account. */
+function forgotStart_(d) {
+  const email = String(d.email || '').trim().toLowerCase();
+  if (!email) fail_('Enter your email address.');
+  const same = { ok: true, message: 'If that email has an account, a reset code has been sent to it. Check your inbox and spam folder.' };
+  const cache = CacheService.getScriptCache(), waitKey = 'fgw:' + email, countKey = 'fgn:' + email;
+  const sent = parseInt(cache.get(countKey), 10) || 0;
+  if (cache.get(waitKey) || sent >= CODES_PER_HOUR) return same;
+  cache.put(waitKey, '1', 60);
+  cache.put(countKey, String(sent + 1), 3600);
+  const u = findUser_('Email', email);
+  if (!u || u.Active !== 'TRUE') return same;
+  const code = String(100000 + parseInt(sha_(Utilities.getUuid()).substr(0, 8), 16) % 900000);
+  cache.put('fg:' + email, JSON.stringify({ h: sha_(code + '|' + email + '|' + tokenSecret_()), n: 0, exp: Date.now() + CODE_MINUTES * 60000 }), CODE_MINUTES * 60);
+  MailApp.sendEmail(u.Email, 'STEVEXA Partners password reset code',
+    'Your reset code is ' + code + '.\n\nIt works for ' + CODE_MINUTES + ' minutes. If you did not ask for it, ignore this email: your password has not changed.');
+  audit_(u, 'reset_code_sent', '');
+  return same;
+}
+
+function forgotReset_(d) {
+  const email = String(d.email || '').trim().toLowerCase(), code = String(d.code || '').replace(/\D/g, ''), np = String(d.password || '');
+  const cache = CacheService.getScriptCache(), key = 'fg:' + email, bad = 'That code is wrong or has expired. Request a new one.';
+  const rec = JSON.parse(cache.get(key) || 'null');
+  if (!rec || rec.exp < Date.now()) fail_(bad);
+  const weak = pwProblem_(np); if (weak) fail_(weak);
+  if (sha_(code + '|' + email + '|' + tokenSecret_()) !== rec.h) {
+    rec.n++;
+    if (rec.n >= CODE_TRIES) cache.remove(key);
+    else cache.put(key, JSON.stringify(rec), Math.max(1, Math.round((rec.exp - Date.now()) / 1000)));
+    fail_(bad);
+  }
+  const u = findUser_('Email', email);
+  if (!u || u.Active !== 'TRUE') fail_(bad);
+  u.PwHash = hashPw_(np); u.MustChange = 'FALSE'; put_('Users', u);
+  cache.remove(key); cache.remove('lock:' + email); cache.remove('fail:' + email);
+  audit_(u, 'password_reset_by_email', '');
+  return { ok: true };
 }
 
 function publicUser_(u) { return { id: u.Id, name: u.Name, role: u.Role, label: u.Label, mustChange: u.MustChange === 'TRUE' }; }
