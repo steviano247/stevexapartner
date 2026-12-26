@@ -1,6 +1,6 @@
 /* STEVEXA Partners - screens. All security is enforced by the Apps Script backend; this page only decides what to show.
    Raise SX_UI_VERSION by 1 every time you change the design or wording: installed apps then download the new screens by themselves. */
-window.SX_UI_VERSION = 4;
+window.SX_UI_VERSION = 5;
 (function () {
   'use strict';
   var root = document.getElementById('app');
@@ -84,7 +84,7 @@ window.SX_UI_VERSION = 4;
 
   function render() {
     root.textContent = '';
-    if (!S.user) return renderLogin();
+    if (!S.user) return S.forgot ? renderForgot() : renderLogin();
     if (S.user.mustChange) return renderForcedPw();
     var tabs = TABS[S.user.role] || [];
     if (!S.tab || (S.tab !== '_pw' && !tabs.some(function (t) { return t[0] === S.tab; }))) S.tab = tabs[0] && tabs[0][0];
@@ -115,9 +115,45 @@ window.SX_UI_VERSION = 4;
         setTok(r.token); S.user = r.user; S.tab = null; render();
       });
     } }, el('h2', {}, 'Welcome back'), el('p', { class: 'sub' }, 'Sign in with the email and password the IP Owner gave you.'), flashBox(),
-      field('Email', el('div', { class: 'in' }, svg(IC_MAIL), email)), field('Password', el('div', { class: 'in' }, svg(IC_LOCK), pw, eye)), btn);
+      field('Email', el('div', { class: 'in' }, svg(IC_MAIL), email)), field('Password', el('div', { class: 'in' }, svg(IC_LOCK), pw, eye)), btn,
+      el('button', { type: 'button', class: 'linkbtn', onclick: function () { S.forgot = { sent: false, email: email.value }; render(); } }, 'Forgot password?'));
     root.appendChild(el('div', { class: 'hero' }, el('img', { class: 'mk', src: 'logo.png', alt: 'STEVEXA' }), el('h1', {}, 'STEVEXA Partners'), el('span', { class: 'tag' }, 'Partners & Business Developers'), svg(WAVE)));
     root.appendChild(el('div', { class: 'loginwrap' }, form, el('p', { class: 'regnote' }, 'To register/sign-up, contact 08025457275/07057348203'), footer()));
+    window.SX_ON_READY && window.SX_ON_READY();
+  }
+
+  function renderForgot() {
+    var F = S.forgot;
+    var email = el('input', { type: 'email', autocomplete: 'username', required: true, value: F.email || '' });
+    var code = el('input', { type: 'text', inputmode: 'numeric', autocomplete: 'one-time-code', maxlength: '6', required: true });
+    var np = el('input', { type: 'password', autocomplete: 'new-password', required: true }), cf = el('input', { type: 'password', autocomplete: 'new-password', required: true });
+    var btn = el('button', { class: 'btn block', type: 'submit' }, F.sent ? 'Save new password' : 'Email me a code');
+    // errors are shown without redrawing, so nothing already typed is lost
+    var note = el('div', {});
+    function fail(text) { note.textContent = ''; note.appendChild(el('div', { class: 'msg err' }, text)); }
+    var form = el('form', { class: 'card', onsubmit: function (e) {
+      e.preventDefault();
+      if (!F.sent) {
+        F.email = email.value;
+        busy(btn, api('forgot_start', { email: F.email })).then(function (r) {
+          if (!r.ok) return fail(r.error || 'Could not send the code.');
+          F.sent = true; flash('ok', r.message); render();
+        });
+        return;
+      }
+      if (np.value !== cf.value) return fail('The new passwords do not match.');
+      busy(btn, api('forgot_reset', { email: F.email, code: code.value, password: np.value })).then(function (r) {
+        if (!r.ok) return fail(r.error);
+        S.forgot = null; flash('ok', 'Your password has been changed. Sign in with the new one.'); render();
+      });
+    } }, el('h2', {}, 'Forgot password'),
+      el('p', { class: 'sub' }, F.sent ? 'Enter the 6-digit code from your email, then a new password: 10+ characters, upper and lower case letters, and a number.' : 'Enter the email you sign in with. We will send a reset code to it.'),
+      flashBox(), note,
+      F.sent ? [field('Reset code', code), field('New password', np), field('Repeat new password', cf)] : field('Email', email),
+      btn,
+      el('button', { type: 'button', class: 'linkbtn', onclick: function () { S.forgot = null; render(); } }, 'Back to sign in'));
+    root.appendChild(el('div', { class: 'hero' }, el('img', { class: 'mk', src: 'logo.png', alt: '' }), el('h1', {}, 'STEVEXA Partners'), svg(WAVE)));
+    root.appendChild(el('div', { class: 'loginwrap' }, form, footer()));
     window.SX_ON_READY && window.SX_ON_READY();
   }
 
